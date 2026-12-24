@@ -15,7 +15,7 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 35
     env:
-      DAUTH_LAB_LOG_DIR: ${{ runner.temp }}/dauth-m3-logs
+      DAUTH_LAB_LOG_DIR: ${{ github.workspace }}/.dauth-m3-logs
 
     steps:
       - uses: actions/checkout@v4
@@ -84,6 +84,6 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: dauth-m3-linux-diagnostics
-          path: ${{ runner.temp }}/dauth-m3-logs
+          path: ${{ github.workspace }}/.dauth-m3-logs
           if-no-files-found: warn
           retention-days: 14

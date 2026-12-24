@@ -23,6 +23,7 @@ target/
 /scripts/lab/diagnostics/
 /scripts/lab/artifacts/
 /scripts/lab/__pycache__/
+/.dauth-m3-logs/
 
 # Local OS/editor files
 .DS_Store
