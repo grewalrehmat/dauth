@@ -230,18 +230,29 @@ fn verify_table(lease: &EnforcementLease, text: &str) -> Result<(), FirewallErro
         "authorized_bindings",
         "ip daddr . ether daddr @authorized_bindings accept",
         "ether type arp drop",
-        "0x8100 drop",
-        "0x88a8 drop",
         &format!("0x{:04x} accept", lease.ethertype.value()),
         "ether type ip drop",
     ];
     if required.iter().all(|part| text.contains(part)) {
-        let verdict_rules = text
-            .lines()
-            .map(str::trim)
+        let rules: Vec<_> = text.lines().map(str::trim).collect();
+        let verdict_rules = rules
+            .iter()
             .filter(|line| line.ends_with(" accept") || line.ends_with(" drop"))
             .count();
-        if verdict_rules == 10 {
+        let count_spellings =
+            |spellings: &[&str]| rules.iter().filter(|line| spellings.contains(line)).count();
+        let exact_count = |rule: &str, count| count_spellings(&[rule]) == count;
+        if verdict_rules == 10
+            && exact_count(
+                &format!("ether type 0x{:04x} accept", lease.ethertype.value()),
+                2,
+            )
+            && exact_count("ether type arp drop", 2)
+            && count_spellings(&["ether type 0x8100 drop", "ether type 8021q drop"]) == 2
+            && count_spellings(&["ether type 0x88a8 drop", "ether type 8021ad drop"]) == 2
+            && exact_count("ip daddr . ether daddr @authorized_bindings accept", 1)
+            && exact_count("ether type ip drop", 1)
+        {
             Ok(())
         } else {
             Err(FirewallError::VerificationFailed)
@@ -343,6 +354,15 @@ mod tests {
         assert!(policy.contains("ether type ip drop"));
         assert!(!policy.contains("flush ruleset"));
         assert!(verify_table(&lease, &policy).is_ok());
+        let listed_policy = policy
+            .replace("ether type 0x8100 drop", "ether type 8021q drop")
+            .replace("ether type 0x88a8 drop", "ether type 8021ad drop");
+        assert!(verify_table(&lease, &listed_policy).is_ok());
+        assert!(verify_table(
+            &lease,
+            &listed_policy.replacen("ether type 8021q drop\n", "", 1)
+        )
+        .is_err());
         assert!(verify_table(
             &lease,
             &(policy + "add rule netdev dauth_m3_i8123 egress ether type ip accept\n")
