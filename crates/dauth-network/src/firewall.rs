@@ -239,8 +239,12 @@ fn verify_table(lease: &EnforcementLease, text: &str) -> Result<(), FirewallErro
             .iter()
             .filter(|line| line.ends_with(" accept") || line.ends_with(" drop"))
             .count();
-        let count_spellings =
-            |spellings: &[&str]| rules.iter().filter(|line| spellings.contains(line)).count();
+        let count_spellings = |spellings: &[&str]| {
+            rules
+                .iter()
+                .filter(|line| spellings.contains(*line))
+                .count()
+        };
         let exact_count = |rule: &str, count| count_spellings(&[rule]) == count;
         if verdict_rules == 10
             && exact_count(
@@ -358,7 +362,10 @@ mod tests {
             .replace(&format!("add rule netdev {} egress ", lease.table), "")
             .replace("ether type 0x8100 drop", "ether type 8021q drop")
             .replace("ether type 0x88a8 drop", "ether type 8021ad drop");
-        assert!(verify_table(&lease, &listed_policy).is_ok());
+        assert!(
+            verify_table(&lease, &listed_policy).is_ok(),
+            "nft list format did not verify:\n{listed_policy}"
+        );
         assert!(verify_table(
             &lease,
             &listed_policy.replacen("ether type 8021q drop\n", "", 1)
