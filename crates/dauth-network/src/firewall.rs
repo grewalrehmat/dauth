@@ -243,10 +243,7 @@ fn verify_table(lease: &EnforcementLease, text: &str) -> Result<(), FirewallErro
         let count_spellings = |spellings: &[&str]| {
             rules
                 .iter()
-                .filter(|line| {
-                    let rule = line.strip_prefix(&command_prefix).unwrap_or(line);
-                    spellings.contains(&rule)
-                })
+                .filter(|line| spellings.contains(&normalized_rule(line, &command_prefix)))
                 .count()
         };
         let exact_count = |rule: &str, count| count_spellings(&[rule]) == count;
@@ -268,6 +265,13 @@ fn verify_table(lease: &EnforcementLease, text: &str) -> Result<(), FirewallErro
     } else {
         Err(FirewallError::VerificationFailed)
     }
+}
+
+fn normalized_rule<'a>(line: &'a str, command_prefix: &str) -> &'a str {
+    let Some(command) = line.strip_prefix(command_prefix) else {
+        return line;
+    };
+    command.split_once(' ').map_or(command, |(_, rule)| rule)
 }
 
 fn format_mac(mac: [u8; 6]) -> String {
