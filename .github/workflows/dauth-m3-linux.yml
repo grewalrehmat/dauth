@@ -65,6 +65,7 @@ jobs:
         if: always()
         run: |
           mkdir -p "$DAUTH_LAB_LOG_DIR"
+          sudo chown -R "$(id -u):$(id -g)" "$DAUTH_LAB_LOG_DIR"
           for ns in dauth-m3-a dauth-m3-b dauth-m3-c; do
             sudo ip netns exec "$ns" nft list ruleset >"$DAUTH_LAB_LOG_DIR/$ns-nftables.txt" 2>&1 || true
             sudo ip -n "$ns" -details link show >"$DAUTH_LAB_LOG_DIR/$ns-links.txt" 2>&1 || true

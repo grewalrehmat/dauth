@@ -8,7 +8,7 @@ use rtnetlink::packet_route::{
     neighbour::{NeighbourAddress, NeighbourAttribute, NeighbourMessage, NeighbourState},
     AddressFamily,
 };
-use rtnetlink::{new_connection, Handle};
+use rtnetlink::{new_connection, Handle, LinkUnspec};
 use thiserror::Error;
 
 #[derive(Debug, Error)]
@@ -120,18 +120,14 @@ impl LinuxNetlink {
     pub fn set_link_up(&self, index: u32, up: bool) -> Result<(), NetlinkError> {
         run(|handle| async move {
             let mut links = handle.link().get().match_index(index).execute();
-            let mut link = links
+            links
                 .try_next()
                 .await?
                 .ok_or(NetlinkError::InterfaceIndexNotFound(index))?;
-            use rtnetlink::packet_route::link::LinkFlags;
-            if up {
-                link.header.flags.insert(LinkFlags::Up);
-            } else {
-                link.header.flags.remove(LinkFlags::Up);
-            }
-            link.header.change_mask.insert(LinkFlags::Up);
-            handle.link().change(link).execute().await?;
+
+            let change = LinkUnspec::new_with_index(index);
+            let change = if up { change.up() } else { change.down() };
+            handle.link().change(change.build()).execute().await?;
             Ok(())
         })
     }
