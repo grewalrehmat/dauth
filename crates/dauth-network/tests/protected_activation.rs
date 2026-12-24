@@ -1,7 +1,7 @@
 #![cfg(target_os = "linux")]
 
-use std::net::Ipv4Addr;
-use std::net::UdpSocket;
+use std::net::{Ipv4Addr, UdpSocket};
+use std::os::unix::fs::MetadataExt;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use dauth_credentials::TrustPolicy;
@@ -14,10 +14,19 @@ use dauth_network::{EtherType, LinuxNetlink, ProtectedInterface};
 #[ignore = "requires a dedicated Linux lab interface and network capabilities"]
 fn incorrect_preexisting_neighbor_remains_blocked_after_activation() {
     let interface = required("DAUTH_M3_TEST_IFACE");
+    let namespace = required("DAUTH_M3_TEST_NAMESPACE");
+    assert_eq!(namespace, "dauth-m3-b", "refusing non-lab namespace");
+    let current_namespace = std::fs::metadata("/proc/self/ns/net")
+        .expect("unable to inspect current network namespace")
+        .ino();
+    let expected_namespace = std::fs::metadata(format!("/run/netns/{namespace}"))
+        .expect("expected DAuth lab namespace is missing")
+        .ino();
     assert!(
-        interface.starts_with("dauth-m3-"),
-        "refusing non-lab interface"
+        current_namespace == expected_namespace,
+        "refusing to run outside the expected DAuth lab namespace"
     );
+    assert_eq!(interface, "eth0", "refusing non-lab interface");
     let local_ip = parse_ipv4("DAUTH_M3_TEST_LOCAL_IPV4");
     let peer_ip = parse_ipv4("DAUTH_M3_TEST_PEER_IPV4");
     let wrong_mac = parse_mac("DAUTH_M3_TEST_WRONG_MAC");

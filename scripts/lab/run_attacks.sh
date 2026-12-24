@@ -30,7 +30,8 @@ run_resolution() {
   local authority_key=$1
   ip -n dauth-m3-b neigh replace 10.77.0.2 lladdr "$ATTACKER_MAC" dev eth0 nud permanent
   ip netns exec dauth-m3-b env \
-    DAUTH_M3_TEST_IFACE=eth0 DAUTH_M3_TEST_LOCAL_IPV4=10.77.0.3 \
+    DAUTH_M3_TEST_IFACE=eth0 DAUTH_M3_TEST_NAMESPACE=dauth-m3-b \
+    DAUTH_M3_TEST_LOCAL_IPV4=10.77.0.3 \
     DAUTH_M3_TEST_PEER_IPV4=10.77.0.2 DAUTH_M3_TEST_WRONG_MAC="$ATTACKER_MAC" \
     DAUTH_M3_TEST_AUTHORITY_KEY="$authority_key" \
     cargo test --locked --manifest-path "$ROOT/Cargo.toml" -p dauth-network --test protected_activation -- --ignored --nocapture
@@ -38,7 +39,8 @@ run_resolution() {
 ip -n dauth-m3-b neigh replace 10.77.0.2 lladdr "$ATTACKER_MAC" dev eth0 nud permanent
 AUTHORITY_KEY=$(cat "$TMP/authority.pub")
 ip netns exec dauth-m3-b env \
-  DAUTH_M3_TEST_IFACE=eth0 DAUTH_M3_TEST_LOCAL_IPV4=10.77.0.3 \
+  DAUTH_M3_TEST_IFACE=eth0 DAUTH_M3_TEST_NAMESPACE=dauth-m3-b \
+  DAUTH_M3_TEST_LOCAL_IPV4=10.77.0.3 \
   DAUTH_M3_TEST_PEER_IPV4=10.77.0.2 DAUTH_M3_TEST_WRONG_MAC="$ATTACKER_MAC" \
   DAUTH_M3_TEST_AUTHORITY_KEY="$AUTHORITY_KEY" \
   cargo test --locked --manifest-path "$ROOT/Cargo.toml" -p dauth-network --test protected_activation -- --ignored --nocapture >"$TMP/rejected.log" 2>&1 &
