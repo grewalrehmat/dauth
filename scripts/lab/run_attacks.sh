@@ -47,6 +47,7 @@ ip netns exec dauth-m3-b env \
 B_TEST_PID=$!
 sleep 2
 REQUESTER_MAC=$(ip -n dauth-m3-b -o link show dev eth0 | sed -n 's/.*link\/ether \([^ ]*\).*/\1/p')
+NEIGHBOR_BEFORE_FORGERY=$(ip -n dauth-m3-b neigh show 10.77.0.2 dev eth0)
 ip netns exec dauth-m3-c python3 "$ROOT/scripts/lab/send_forged_response.py" eth0 "$REQUESTER_MAC" "$ATTACKER_MAC"
 if wait "$B_TEST_PID"; then
   echo "forged DAuth response unexpectedly completed the no-responder test" >&2
@@ -54,7 +55,7 @@ if wait "$B_TEST_PID"; then
 fi
 B_TEST_PID=
 NEIGHBOR_AFTER_FORGERY=$(ip -n dauth-m3-b neigh show 10.77.0.2 dev eth0)
-[[ "$NEIGHBOR_AFTER_FORGERY" == *"$ATTACKER_MAC"* ]] || { echo "forged response changed the neighbor row" >&2; exit 1; }
+[[ "$NEIGHBOR_AFTER_FORGERY" == "$NEIGHBOR_BEFORE_FORGERY" ]] || { echo "forged response changed the neighbor state" >&2; exit 1; }
 TABLE_INDEX=$(ip -n dauth-m3-b -o link show dev eth0 | cut -d: -f1)
 AUTH_SET=$(ip netns exec dauth-m3-b nft list set netdev "dauth_m3_i${TABLE_INDEX}" authorized_bindings)
 if grep -q '10.77.0.2' <<<"$AUTH_SET"; then echo "forged response created nft authorization" >&2; exit 1; fi
