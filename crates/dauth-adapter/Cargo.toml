@@ -1,0 +1,15 @@
+[package]
+name = "dauth-adapter"
+version = "0.1.0"
+edition = "2021"
+rust-version = "1.75"
+
+[dependencies]
+dauth-authority = { path = "../dauth-authority" }
+dauth-credentials = { path = "../.." }
+rand_core = { version = "0.6", features = ["getrandom"] }
+rusqlite = { version = "0.32.1", features = ["bundled"] }
+thiserror = "2"
+
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"

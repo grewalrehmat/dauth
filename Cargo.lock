@@ -123,6 +123,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "dauth-adapter"
+version = "0.1.0"
+dependencies = [
+ "dauth-authority",
+ "dauth-credentials",
+ "libc",
+ "rand_core",
+ "rusqlite",
+ "thiserror",
+]
+
+[[package]]
 name = "dauth-authority"
 version = "0.1.0"
 dependencies = [

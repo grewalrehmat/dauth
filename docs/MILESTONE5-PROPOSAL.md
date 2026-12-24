@@ -1,7 +1,7 @@
 # DAuth Milestone 5 proposal: DHCP integration and authority distribution
 
-**Status:** Proposal for review. No Milestone 5 implementation is included in
-this change.
+**Status:** Approved architecture. Implementation is delivered in
+phase-gated commits; this document remains the design reference.
 
 **Baseline:** M4 commit `ec41ac0` on `main`; this proposal is isolated on
 `milestone-5-dhcp-integration`.

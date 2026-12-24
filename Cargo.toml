@@ -16,6 +16,6 @@ libc = "0.2"
 [dev-dependencies]
 
 [workspace]
-members = ["crates/dauth-protocol", "crates/dauth-network", "crates/dauth-authority"]
-default-members = [".", "crates/dauth-protocol", "crates/dauth-network", "crates/dauth-authority"]
+members = ["crates/dauth-protocol", "crates/dauth-network", "crates/dauth-authority", "crates/dauth-adapter"]
+default-members = [".", "crates/dauth-protocol", "crates/dauth-network", "crates/dauth-authority", "crates/dauth-adapter"]
 resolver = "2"

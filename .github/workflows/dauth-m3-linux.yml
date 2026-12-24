@@ -45,6 +45,9 @@ jobs:
       - name: Authority lifecycle tests
         run: cargo test --locked -p dauth-authority
 
+      - name: Adapter spool and UDS ingestion tests
+        run: cargo test --locked -p dauth-adapter
+
       - name: Full Linux workspace build
         run: cargo build --locked --workspace
 

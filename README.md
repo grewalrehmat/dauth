@@ -236,6 +236,29 @@ storage grows over time. Timestamps use caller-provided Unix seconds, and
 SQLite integer counters are limited to signed 64-bit values. The service is a
 prototype and has not been prepared for production deployment.
 
+## Milestone 5 Phase A: local event ingestion
+
+The `dauth-adapter` crate now provides a durable SQLite event spool and a
+Linux Unix-domain socket ingestion boundary. The spool persists its configured
+source and epoch, assigns random event IDs and strictly increasing per-IP
+sequences, and retains the exact event bytes until the authority confirms a
+commit or exact duplicate. It uses SQLite WAL with `synchronous=FULL`; the
+spool file is owner-only, and creation syncs its parent directory.
+
+The UDS server maps Linux `SO_PEERCRED` UIDs to configured event sources,
+rejects mismatched sources, bounds each versioned frame, and applies events
+through `dauth-authority`. Socket paths must be new and live in an appropriately
+protected directory; the default socket mode is `0600`, with an optional
+configured group mode. The client also checks the server UID. Accepted and
+duplicate replies acknowledge the spool item. Transient authority storage
+failures ask the adapter to retry. Permanent rejections remain in the spool
+for operator handling and are not acknowledged.
+
+Phase A does not include a DHCP server hook, external event mapping,
+credential-distribution API, host challenge endpoint, or enforcement-consumer
+TLS. These remain later M5 phases. Linux UDS tests are in the Ubuntu 24.04
+workflow; portable spool/codec and existing workspace tests also run locally.
+
 ## Validation status
 
 ### Continuous integration
@@ -243,21 +266,23 @@ prototype and has not been prepared for production deployment.
 `.github/workflows/dauth-m3-linux.yml` runs on GitHub-hosted Ubuntu 24.04 for
 pushes, pull requests, and manual dispatch. It installs Rust stable with
 rustfmt/Clippy and the `nftables`, `iproute2`, and Python packages; runs
-formatting, workspace tests, explicit authority lifecycle tests, Clippy, and a
-full workspace build; then executes setup, success, attack, lifecycle, and
-cleanup scripts with elevated privileges inside the disposable runner VM.
+formatting, workspace tests, explicit authority lifecycle and adapter UDS
+tests, Clippy, and a full workspace build; then executes setup, success,
+attack, lifecycle, and cleanup scripts with elevated privileges inside the
+disposable runner VM.
 Namespace nftables, links, neighbors, and per-script daemon logs are uploaded
 as `dauth-m3-linux-diagnostics`, including on failure. The workflow runs the
 privileged tests directly; it does not convert unavailable capabilities into a
 skip or a pass.
 
-The latest successful Ubuntu 24.04 run before Milestone 4 changes is
-[51532372658](https://github.com/grewalrehmat/dauth/actions/runs/51532372658).
-It ran the namespace topology, authenticated resolution and poisoned-neighbor
-test, forged traffic and ARP attack suite, expiry and lifecycle suite, and
-uploaded `dauth-m3-linux-diagnostics`. The expanded workflow and Milestone 4
-changes have not been executed on Linux yet. If GitHub-hosted Ubuntu reports
-`Operation not permitted` for
+The M4 baseline's successful Ubuntu 24.04 validation run is
+[51544795269](https://github.com/grewalrehmat/dauth/actions/runs/51544795269).
+It ran workspace, authority, build, and Clippy checks along with the namespace
+topology, authenticated resolution and poisoned-neighbor test, forged traffic
+and ARP attack suite, expiry and lifecycle suite, and uploaded
+`dauth-m3-linux-diagnostics`. The M5 Phase A Linux tests run on the first push
+of that phase's checkpoint. If GitHub-hosted Ubuntu reports `Operation not
+permitted` for
 namespace or nft operations, use a dedicated Linux self-hosted runner with
 root/CAP_NET_ADMIN/CAP_NET_RAW and Linux 5.16+, and change `runs-on` to labels
 owned by that runner. Do not rerun the lab on the host uplink.
