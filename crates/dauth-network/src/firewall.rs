@@ -254,7 +254,10 @@ fn verify_table(lease: &EnforcementLease, text: &str) -> Result<(), FirewallErro
             && exact_count("ether type arp drop", 2)
             && count_spellings(&["ether type 0x8100 drop", "ether type 8021q drop"]) == 2
             && count_spellings(&["ether type 0x88a8 drop", "ether type 8021ad drop"]) == 2
-            && exact_count("ip daddr . ether daddr @authorized_bindings accept", 1)
+            && exact_count(
+                "ether type ip ip daddr . ether daddr @authorized_bindings accept",
+                1,
+            )
             && exact_count("ether type ip drop", 1)
         {
             Ok(())
