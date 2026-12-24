@@ -45,7 +45,7 @@ POLICY=$(ip netns exec dauth-m3-b nft list table netdev "dauth_m3_i${TABLE_INDEX
 printf '%s\n' "$POLICY" | tee "$TMP/nft-policy-b.txt"
 grep -q 'hook ingress' <<<"$POLICY" && grep -q 'hook egress' <<<"$POLICY" || { echo "expected both interface-scoped nft hooks" >&2; exit 1; }
 [[ $(grep -c 'ether type arp drop' <<<"$POLICY") -eq 2 ]] || { echo "ARP is not dropped in both packet directions" >&2; exit 1; }
-[[ $(grep -c '0x8100 drop' <<<"$POLICY") -eq 2 && $(grep -c '0x88a8 drop' <<<"$POLICY") -eq 2 ]] || { echo "VLAN/QinQ is not rejected in both packet directions" >&2; exit 1; }
+[[ $(grep -c 'ether type 8021q drop' <<<"$POLICY") -eq 2 && $(grep -c 'ether type 8021ad drop' <<<"$POLICY") -eq 2 ]] || { echo "VLAN/QinQ is not rejected in both packet directions" >&2; exit 1; }
 grep -q 'ip daddr . ether daddr @authorized_bindings accept' <<<"$POLICY" || { echo "exact IP/MAC egress rule is missing" >&2; exit 1; }
 grep -q 'ether type ip drop' <<<"$POLICY" || { echo "default-deny IPv4 egress rule is missing" >&2; exit 1; }
 if grep -Eq 'ingress .*ether type ip .* drop' <<<"$POLICY"; then echo "ordinary IPv4 ingress was unexpectedly blocked" >&2; exit 1; fi
