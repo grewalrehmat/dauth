@@ -239,13 +239,8 @@ fn verify_table(lease: &EnforcementLease, text: &str) -> Result<(), FirewallErro
             .iter()
             .filter(|line| line.ends_with(" accept") || line.ends_with(" drop"))
             .count();
-        let command_prefix = format!("add rule netdev {} ", lease.table);
-        let count_spellings = |spellings: &[&str]| {
-            rules
-                .iter()
-                .filter(|line| spellings.contains(&normalized_rule(line, &command_prefix)))
-                .count()
-        };
+        let count_spellings =
+            |spellings: &[&str]| rules.iter().filter(|line| spellings.contains(line)).count();
         let exact_count = |rule: &str, count| count_spellings(&[rule]) == count;
         if verdict_rules == 10
             && exact_count(
@@ -265,13 +260,6 @@ fn verify_table(lease: &EnforcementLease, text: &str) -> Result<(), FirewallErro
     } else {
         Err(FirewallError::VerificationFailed)
     }
-}
-
-fn normalized_rule<'a>(line: &'a str, command_prefix: &str) -> &'a str {
-    let Some(command) = line.strip_prefix(command_prefix) else {
-        return line;
-    };
-    command.split_once(' ').map_or(command, |(_, rule)| rule)
 }
 
 fn format_mac(mac: [u8; 6]) -> String {
@@ -365,8 +353,9 @@ mod tests {
         assert!(policy.contains("ip daddr . ether daddr @authorized_bindings accept"));
         assert!(policy.contains("ether type ip drop"));
         assert!(!policy.contains("flush ruleset"));
-        assert!(verify_table(&lease, &policy).is_ok());
         let listed_policy = policy
+            .replace(&format!("add rule netdev {} ingress ", lease.table), "")
+            .replace(&format!("add rule netdev {} egress ", lease.table), "")
             .replace("ether type 0x8100 drop", "ether type 8021q drop")
             .replace("ether type 0x88a8 drop", "ether type 8021ad drop");
         assert!(verify_table(&lease, &listed_policy).is_ok());
