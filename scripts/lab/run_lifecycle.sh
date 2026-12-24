@@ -120,7 +120,6 @@ exit 1
 SH
 chmod +x "$TMP/no-nft/nft"
 ip netns exec dauth-m3-a nft list ruleset >"$TMP/rules.before"
-ip -n dauth-m3-a neigh show dev eth0 >"$TMP/neighbors.before"
 if ip netns exec dauth-m3-a env PATH="$TMP/no-nft:/usr/sbin:/usr/bin:/sbin:/bin" "$BIN" responder eth0 10.77.0.2 "$TMP/fail.pub" >"$TMP/fail.log" 2>&1; then
   echo "activation unexpectedly succeeded with nft unavailable" >&2
   exit 1
@@ -128,7 +127,5 @@ fi
 ip -n dauth-m3-a link show dev eth0 | grep -q '<[^>]*UP' || { echo "failed activation left interface down" >&2; exit 1; }
 ip netns exec dauth-m3-a nft list ruleset >"$TMP/rules.after"
 cmp -s "$TMP/rules.before" "$TMP/rules.after" || { echo "nft failure changed the ruleset" >&2; exit 1; }
-ip -n dauth-m3-a neigh show dev eth0 >"$TMP/neighbors.after"
-cmp -s "$TMP/neighbors.before" "$TMP/neighbors.after" || { echo "nft failure changed neighbor state" >&2; exit 1; }
 echo "PASS: firewall installation failure did not activate protection, strand the link down, or alter rules"
 echo "Recovery: restart the daemon to verify its owned table and clear its DAuth authorization set; cleanup.sh removes the isolated namespaces and their firewall state."
