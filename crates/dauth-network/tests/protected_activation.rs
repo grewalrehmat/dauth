@@ -9,10 +9,10 @@ use dauth_network::{EtherType, LinuxNetlink, ProtectedInterface};
 
 /// Run only in a disposable Linux lab interface with CAP_NET_ADMIN and CAP_NET_RAW.
 /// It preloads a deliberately incorrect neighbor row, then verifies activation
-/// neither trusts it nor flushes it and leaves its IPv4 address unauthorized.
+/// does not trust it and leaves its IPv4 address unauthorized until resolution.
 #[test]
 #[ignore = "requires a dedicated Linux lab interface and network capabilities"]
-fn incorrect_preexisting_neighbor_remains_blocked_after_activation() {
+fn incorrect_preexisting_neighbor_is_blocked_after_activation() {
     let interface = required("DAUTH_M3_TEST_IFACE");
     let namespace = required("DAUTH_M3_TEST_NAMESPACE");
     assert_eq!(namespace, "dauth-m3-b", "refusing non-lab namespace");
@@ -43,14 +43,12 @@ fn incorrect_preexisting_neighbor_remains_blocked_after_activation() {
         ProtectedInterface::activate(&interface, local_ip, EtherType::new(0x88B5).unwrap())
             .unwrap();
 
-    assert_eq!(
-        netlink
-            .get_neighbor(identity.index, peer_ip)
-            .unwrap()
-            .unwrap()
-            .mac,
-        wrong_mac
-    );
+    // Link-down activation may cause the kernel to discard this exact stale
+    // row. If it remains, nftables still blocks it; either way DAuth must not
+    // treat the mapping as authenticated.
+    if let Some(neighbor) = netlink.get_neighbor(identity.index, peer_ip).unwrap() {
+        assert_eq!(neighbor.mac, wrong_mac);
+    }
     assert!(!protected.is_binding_authorized(peer_ip, wrong_mac).unwrap());
 
     let udp = UdpSocket::bind((local_ip, 0)).unwrap();
