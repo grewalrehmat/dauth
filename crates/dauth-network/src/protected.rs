@@ -57,10 +57,9 @@ impl ProtectedInterface {
             let nft = NftEnforcer;
             let enforcement = nft.install_and_verify(&identity, ethertype)?;
             nft.verify(&enforcement)?;
-            let socket = PacketSocket::open(&identity.name, identity.mac, ethertype)?;
-            Ok::<_, ProtectedError>((nft, enforcement, socket))
+            Ok::<_, ProtectedError>((nft, enforcement))
         })();
-        let (nft, enforcement, socket) = match activated {
+        let (nft, enforcement) = match activated {
             Ok(activated) => activated,
             Err(error) => {
                 if identity.was_up {
@@ -75,6 +74,15 @@ impl ProtectedInterface {
             }
             return Err(error.into());
         }
+        let socket = match PacketSocket::open(&identity.name, identity.mac, ethertype) {
+            Ok(socket) => socket,
+            Err(error) => {
+                if !identity.was_up {
+                    let _ = netlink.set_link_up(identity.index, false);
+                }
+                return Err(error.into());
+            }
+        };
         Ok(Self {
             identity,
             ethertype,
