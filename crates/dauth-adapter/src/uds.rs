@@ -10,7 +10,7 @@ use std::sync::Arc;
 use std::thread;
 use std::time::Duration;
 
-use dauth_authority::{Authority, EventId, EventSourceId};
+use dauth_authority::{Authority, EventSourceId};
 
 use crate::{wire, AdapterError, EventSpool, IngestReply};
 
@@ -279,7 +279,7 @@ fn peer_uid(stream: &UnixStream) -> Result<u32, AdapterError> {
         return Err(AdapterError::PeerCredentialFailure);
     }
     let credentials = unsafe { credentials.assume_init() };
-    u32::try_from(credentials.uid).map_err(|_| AdapterError::PeerCredentialFailure)
+    Ok(credentials.uid)
 }
 
 fn unix_now() -> Result<u64, std::io::Error> {
