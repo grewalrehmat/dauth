@@ -239,8 +239,16 @@ fn verify_table(lease: &EnforcementLease, text: &str) -> Result<(), FirewallErro
             .iter()
             .filter(|line| line.ends_with(" accept") || line.ends_with(" drop"))
             .count();
-        let count_spellings =
-            |spellings: &[&str]| rules.iter().filter(|line| spellings.contains(line)).count();
+        let command_prefix = format!("add rule netdev {} ", lease.table);
+        let count_spellings = |spellings: &[&str]| {
+            rules
+                .iter()
+                .filter(|line| {
+                    let rule = line.strip_prefix(&command_prefix).unwrap_or(line);
+                    spellings.contains(&rule)
+                })
+                .count()
+        };
         let exact_count = |rule: &str, count| count_spellings(&[rule]) == count;
         if verdict_rules == 10
             && exact_count(
