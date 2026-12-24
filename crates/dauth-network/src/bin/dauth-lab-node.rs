@@ -58,8 +58,9 @@ mod linux {
         );
         fs::write(authority_file, hex(&authority.public_key_bytes()))?;
         unsafe {
-            libc::signal(libc::SIGINT, request_shutdown as libc::sighandler_t);
-            libc::signal(libc::SIGTERM, request_shutdown as libc::sighandler_t);
+            let shutdown_handler = request_shutdown as *const () as libc::sighandler_t;
+            libc::signal(libc::SIGINT, shutdown_handler);
+            libc::signal(libc::SIGTERM, shutdown_handler);
         }
         let udp_ip = ip;
         thread::spawn(move || {
