@@ -1,0 +1,17 @@
+[package]
+name = "dauth-credentials"
+version = "0.1.0"
+edition = "2021"
+rust-version = "1.75"
+
+[dependencies]
+ed25519-dalek = { version = "2", features = ["rand_core"] }
+rand_core = { version = "0.6", features = ["getrandom"] }
+thiserror = "2"
+
+[dev-dependencies]
+
+[workspace]
+members = ["crates/dauth-protocol", "crates/dauth-network"]
+default-members = [".", "crates/dauth-protocol", "crates/dauth-network"]
+resolver = "2"

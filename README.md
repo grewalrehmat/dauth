@@ -1,0 +1,196 @@
+# DAuth credential foundation
+
+Milestone 1 implements host key generation and DAuth-signed binding credentials. It does not implement DHCP integration, ARP handling, revocation, or network enforcement.
+
+## Version 1 encoding
+
+Credentials have exactly 142 bytes. Integers are unsigned, big-endian values.
+
+| Offset | Width | Field |
+|---:|---:|---|
+| 0 | 2 | Protocol version (`1`) |
+| 2 | 2 | Signature algorithm (`1` = Ed25519) |
+| 4 | 4 | IPv4 address |
+| 8 | 6 | MAC address |
+| 14 | 32 | Host Ed25519 public key |
+| 46 | 8 | Binding generation |
+| 54 | 16 | Opaque DHCP lease ID |
+| 70 | 8 | Expiry, Unix seconds |
+| 78 | 64 | DAuth signature |
+
+The signature input is `DAUTH\0CREDENTIAL\0SIGNATURE\0V1\0` followed by bytes 0–77. This includes every credential field except the signature itself. The v1 parser rejects any other total length, protocol version, or signature algorithm.
+
+A future format must retain a version discriminator at the beginning and define its own exact canonical layout and signature context. Each parser accepts only the exact length for its version; it never guesses optional fields or ignores trailing bytes.
+
+## Trust and key roles
+
+`AuthorityKeypair` is for DAuth issuance. Distribute only its public key to verifiers using a trusted configuration mechanism. `TrustPolicy` takes explicit trusted authority keys, allowed algorithms, and allowed versions. Its fallible constructor rejects an empty key set, invalid or weak Ed25519 public keys, and duplicates before verification begins. Verification tries only these configured keys and never obtains trust from credential contents. Algorithm or key changes require an administrative trust configuration update.
+
+`HostKeypair` is for the host. Only its public key is put in a credential. Credential parsing and verification reject invalid or weak Ed25519 public-key encodings, even if the authority signature itself is valid. The host private key is not exposed by this API and is not serialized. DAuth's signature authenticates the binding; it does not prove host possession, which belongs to a later challenge-response milestone.
+
+Expiry verification receives an explicit Unix timestamp and rejects when `now >= expiry`.
+
+
+## Milestone 2 host authentication
+
+The `dauth-protocol` workspace crate implements a nonce-based proof of host-key possession. Authentication protocol version 1 is independent of the Milestone 1 credential version. Integers are unsigned big-endian values.
+
+A request is exactly 48 bytes: version (2), requester IPv4 (4), requester MAC (6), target IPv4 (4), and a cryptographically random nonce (32). The outstanding-request store generates and records nonces with the OS RNG; caller-supplied timestamps are used for deterministic expiration checks.
+
+A response is exactly 286 bytes: version (2), Ed25519 algorithm ID (2), responder IPv4 (4), responder MAC (6), requester IPv4 (4), requester MAC (6), nonce (32), binding generation (8), lease ID (16), host signature (64), and the 142-byte DAuth credential. The response signature input is:
+
+```text
+DAUTH\0HOST-AUTH\0REQUEST\0V1\0
+|| canonical 48-byte request
+|| DAUTH\0HOST-AUTH\0RESPONSE\0V1\0
+|| response bytes 0–79
+|| canonical 142-byte DAuth credential
+```
+
+This binds the host signature to the original request, response fields, and exact credential. Verification checks the DAuth credential and binding before validating the host signature. Only after all checks succeed does the store atomically consume the nonce. Failed attempts leave it outstanding; concurrent duplicate successes are prevented by the store mutex. The crate returns a `VerifiedResponse` and does not modify operating-system ARP state.
+
+## Milestone 3 Linux Ethernet integration
+
+The `dauth-network` workspace crate implements untagged Ethernet II transport,
+Linux `AF_PACKET` I/O, rtnetlink interface/neighbor operations, and an
+interface-scoped nftables policy. The experimental/local-use EtherType defaults
+to `0x88B5`; configuration accepts only `0x88B5` or `0x88B6`. These values are
+for isolated testing and are not registered production protocol identifiers.
+VLAN (`0x8100`) and QinQ (`0x88A8`) frames are rejected explicitly.
+
+`ProtectedInterface::activate` is the entry point for protected operation. It
+takes the selected interface down, installs and verifies an nftables `netdev`
+table for that interface, opens a raw socket, then brings the interface up.
+Failure returns an error and never returns a protected handle; activation
+restores the interface's previous up/down state.
+No whole ruleset or neighbor table is flushed. The per-interface nft table
+blocks ordinary ARP and VLAN ingress/egress, permits the configured DAuth
+EtherType, and denies IPv4 egress unless the exact destination IP and Ethernet
+MAC pair is in DAuth's timed authorization set. Ingress IPv4 is permitted;
+ingress packets do not use the local neighbor table. The set starts empty, so
+stale or poisoned neighbor rows cannot pass outbound enforcement. If an
+authorized IP's neighbor row later changes to a different MAC, egress is still
+blocked. Existing rows are left in place; a response is installed only after
+Milestone 2 verifies and consumes its outstanding nonce. The neighbor update
+is completed before the matching IP/MAC pair is authorized in nftables.
+
+Use `send_request`, receive with a finite timeout, then pass each candidate
+frame to `accept_response`. A timeout does not fall back to ARP. A responder
+uses `receive` and `respond_to_frame`; requests are checked against the
+responder's local credential and interface before answering. The request's
+claimed requester IP/MAC are not treated as authenticated identity. Expired
+bindings are removed from the nft authorization set; the neighbor row is
+deliberately retained so DAuth never races another process while deleting an
+entry that may have changed. Since Milestone 2's caller time is whole Unix
+seconds, DAuth subtracts one second when setting the relative nft timeout. This
+may revoke early by less than one second and does not extend credential expiry.
+nft's set timeout expires authorization even if the daemon is killed.
+
+The nftables `netdev` egress hook requires Linux 5.16 or newer, plus a
+compatible nftables installation. Raw packet I/O and interface/firewall changes
+require `CAP_NET_RAW` and `CAP_NET_ADMIN` (or equivalent root privileges).
+Enforcement is attached only to the chosen interface. This prototype covers
+IPv4 and ordinary ARP only; it does not provide IPv6 or VLAN protection, secure
+source-address admission, routing-path protection, or a general guarantee
+against every MITM. Installing a neighbor entry alone does not prove application
+traffic is protected.
+
+## Linux namespace validation
+
+The lab uses a bridge named `d3br0` and namespaces `dauth-m3-a`, `dauth-m3-b`,
+and `dauth-m3-c`, with addresses `10.77.0.2`, `.3`, and `.4`. Setup refuses
+name collisions and records only created resources in
+`/run/dauth-m3-lab.state`. Cleanup consults that file and removes only the lab
+namespaces, veths, and bridge. No host primary interface, route, neighbor table,
+or host nftables ruleset is changed. The nftables tests run inside the three
+network namespaces.
+
+On Linux 5.16+ with nftables, `iproute2`, Python 3, Rust/Cargo, root or the
+required network capabilities, run:
+
+```sh
+sudo scripts/lab/setup.sh
+sudo scripts/lab/run_success.sh
+sudo scripts/lab/run_attacks.sh
+sudo scripts/lab/run_lifecycle.sh
+sudo scripts/lab/cleanup.sh
+```
+
+`run_success.sh` launches the responder in A and runs the ignored integration
+test in B. B starts with a permanent, incorrect `.2 -> C-MAC` neighbor row. The
+test activates nft enforcement, attempts a UDP probe before authentication,
+sends the nonce request, verifies the response, consumes the nonce, replaces
+the neighbor with A's authenticated MAC, authorizes that exact pair, and sends
+a second UDP probe. The script asserts the pre-auth packet did not reach C, the
+post-auth packet reached A, and the neighbor row now matches A.
+
+`run_attacks.sh` first runs the requester with no live responder and injects a
+malformed DAuth response. It checks that the response is rejected and neither
+the neighbor row nor nft authorization changes. It then restarts A, completes a
+valid resolution, sends malformed and unrelated-target requests from C, injects
+an ordinary forged ARP reply, and finally simulates a later wrong-MAC neighbor
+row. It asserts that ARP did not replace the authenticated row and the
+wrong-MAC UDP packet did not reach C.
+
+`run_lifecycle.sh` uses a short credential lifetime to verify that nft removes
+the authorization while the neighbor row remains and traffic stops. It runs a
+fresh authentication, tests graceful shutdown (policy retained, link down),
+forced termination (policy retained, authenticated B traffic continues, and a
+forged ARP update is blocked), and a failing `nft` executable (activation fails,
+prior link state is restored, namespace ruleset and neighbors are unchanged).
+Restarting the daemon verifies its owned table and clears only its
+authorization set. `cleanup.sh` removes the isolated namespaces and their
+namespace-local firewall state.
+
+## Validation status
+
+### Continuous integration
+
+`.github/workflows/dauth-m3-linux.yml` runs on GitHub-hosted Ubuntu 24.04 for
+pushes, pull requests, and manual dispatch. It installs Rust stable with
+rustfmt/Clippy and the `nftables`, `iproute2`, and Python packages; runs the
+portable Rust checks; then executes setup, success, attack, lifecycle, and
+cleanup scripts with elevated privileges inside the disposable runner VM.
+Namespace nftables, links, neighbors, and per-script daemon logs are uploaded
+as `dauth-m3-linux-diagnostics`, including on failure. The workflow runs the
+privileged tests directly; it does not convert unavailable capabilities into a
+skip or a pass.
+
+This workspace is currently under `Desktop/secig` without its own `.git`
+directory; the nearest Git root is the unrelated parent workspace. The workflow
+file has therefore been added locally but has not been pushed or dispatched.
+Once this project is in its intended GitHub repository, the workflow can be
+triggered by push/PR or **Actions → DAuth Milestone 3 Linux validation → Run
+workflow**. If GitHub-hosted Ubuntu reports `Operation not permitted` for
+namespace or nft operations, use a dedicated Linux self-hosted runner with
+root/CAP_NET_ADMIN/CAP_NET_RAW and Linux 5.16+, and change `runs-on` to labels
+owned by that runner. Do not rerun the lab on the host uplink.
+
+GitHub documents standard `ubuntu-24.04` runners as fresh Linux VMs with
+passwordless `sudo`; `ubuntu-slim` is the separate unprivileged container runner
+and is not selected here. The docs do not promise network-namespace capability
+for this particular lab, so the workflow treats a runtime permission failure
+as a failed CI job instead of assuming the VM supports it. See the [GitHub
+runner reference](https://docs.github.com/en/actions/reference/runners/github-hosted-runners).
+
+Implemented in code and scripts: exact IP/MAC nft authorization, DAuth request
+and response workflow, isolated lab setup/cleanup, pre-existing-poisoned-row
+packet test, malformed response/ARP/wrong-MAC attack checks, expiry, shutdown,
+crash, and nft failure scenarios. The privileged network integration test also
+mutates a response frame received on the Ethernet interface to check invalid
+authority and host signatures, unknown nonce, mismatched binding, and replay
+rejection at the network acceptance boundary. These checks reuse the real
+received frame and do not send each altered variant as a separate frame from
+Attacker C; the attack harness still lacks externally injected cryptographic
+forgeries.
+
+Portable workspace tests and Linux-target compilation can be run on macOS. The
+privileged namespace scripts must be run on Linux to verify actual nft syntax,
+kernel packet paths, and end-to-end execution. Their output must be collected
+from that Linux run; no Linux packet behavior is inferred from compilation.
+The attack harness covers malformed DAuth response encoding rather than every
+possible invalid-signature or replay response from an external Ethernet peer;
+the network integration test checks those cases at the acceptance boundary,
+while Milestone 2 protocol tests cover their protocol behavior. This project is
+a lab prototype, not a production-ready ARP replacement or a guarantee against
+every MITM.

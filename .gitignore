@@ -1,0 +1,29 @@
+# Rust build output
+/target/
+target/
+
+# Local environment configuration
+.env
+.env.*
+!.env.example
+
+# Private keys, credentials, and secret material
+*.pem
+*.key
+*.p12
+*.pfx
+*.seed
+*.secret
+*.credentials
+/secrets/
+
+# Generated Linux lab state and diagnostics
+/scripts/lab/.state
+/scripts/lab/*.log
+/scripts/lab/diagnostics/
+/scripts/lab/artifacts/
+/scripts/lab/__pycache__/
+
+# Local OS/editor files
+.DS_Store
+._*

@@ -1,0 +1,89 @@
+name: DAuth Milestone 3 Linux validation
+
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  linux-namespace-lab:
+    # The isolated namespaces and nftables tables are created only inside this
+    # GitHub-hosted Ubuntu VM. The workflow never targets the runner's uplink.
+    runs-on: ubuntu-24.04
+    timeout-minutes: 35
+    env:
+      DAUTH_LAB_LOG_DIR: ${{ runner.temp }}/dauth-m3-logs
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install stable Rust
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
+
+      - name: Install and verify Linux networking tools
+        run: |
+          sudo apt-get update
+          sudo apt-get install --yes nftables iproute2 python3
+          uname -a
+          rustc --version
+          cargo --version
+          ip -Version
+          nft --version
+          sudo nft list tables
+
+      - name: Format check
+        run: cargo fmt --all -- --check
+
+      - name: Workspace tests
+        run: cargo test --locked --workspace
+
+      - name: Clippy
+        run: cargo clippy --locked --workspace --all-targets -- -D warnings
+
+      - name: Create isolated namespace topology
+        run: |
+          sudo env PATH="$PATH" CARGO_HOME="${CARGO_HOME:-$HOME/.cargo}" RUSTUP_HOME="${RUSTUP_HOME:-$HOME/.rustup}" DAUTH_LAB_LOG_DIR="$DAUTH_LAB_LOG_DIR" scripts/lab/setup.sh
+
+      - name: Authenticated resolution and poisoned-neighbor test
+        run: |
+          sudo env PATH="$PATH" CARGO_HOME="${CARGO_HOME:-$HOME/.cargo}" RUSTUP_HOME="${RUSTUP_HOME:-$HOME/.rustup}" DAUTH_LAB_LOG_DIR="$DAUTH_LAB_LOG_DIR" scripts/lab/run_success.sh
+
+      - name: Forged traffic and ARP attack tests
+        run: |
+          sudo env PATH="$PATH" CARGO_HOME="${CARGO_HOME:-$HOME/.cargo}" RUSTUP_HOME="${RUSTUP_HOME:-$HOME/.rustup}" DAUTH_LAB_LOG_DIR="$DAUTH_LAB_LOG_DIR" scripts/lab/run_attacks.sh
+
+      - name: Expiry and lifecycle tests
+        run: |
+          sudo env PATH="$PATH" CARGO_HOME="${CARGO_HOME:-$HOME/.cargo}" RUSTUP_HOME="${RUSTUP_HOME:-$HOME/.rustup}" DAUTH_LAB_LOG_DIR="$DAUTH_LAB_LOG_DIR" scripts/lab/run_lifecycle.sh
+
+      - name: Capture namespace firewall and interface state
+        if: always()
+        run: |
+          mkdir -p "$DAUTH_LAB_LOG_DIR"
+          for ns in dauth-m3-a dauth-m3-b dauth-m3-c; do
+            sudo ip netns exec "$ns" nft list ruleset >"$DAUTH_LAB_LOG_DIR/$ns-nftables.txt" 2>&1 || true
+            sudo ip -n "$ns" -details link show >"$DAUTH_LAB_LOG_DIR/$ns-links.txt" 2>&1 || true
+            sudo ip -n "$ns" neigh show >"$DAUTH_LAB_LOG_DIR/$ns-neighbors.txt" 2>&1 || true
+          done
+          sudo ip link show dev d3br0 >"$DAUTH_LAB_LOG_DIR/lab-bridge.txt" 2>&1 || true
+
+      - name: Remove lab resources
+        if: always()
+        run: |
+          if sudo test -f /run/dauth-m3-lab.state; then
+            sudo env PATH="$PATH" scripts/lab/cleanup.sh
+          fi
+
+      - name: Upload test and kernel diagnostics
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: dauth-m3-linux-diagnostics
+          path: ${{ runner.temp }}/dauth-m3-logs
+          if-no-files-found: warn
+          retention-days: 14

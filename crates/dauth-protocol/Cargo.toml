@@ -1,0 +1,10 @@
+[package]
+name = "dauth-protocol"
+version = "0.1.0"
+edition = "2021"
+rust-version = "1.75"
+
+[dependencies]
+dauth-credentials = { path = "../.." }
+rand_core = { version = "0.6", features = ["getrandom"] }
+thiserror = "2"
