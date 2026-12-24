@@ -8,10 +8,14 @@ rust-version = "1.75"
 ed25519-dalek = { version = "2", features = ["rand_core"] }
 rand_core = { version = "0.6", features = ["getrandom"] }
 thiserror = "2"
+zeroize = "1"
+
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"
 
 [dev-dependencies]
 
 [workspace]
-members = ["crates/dauth-protocol", "crates/dauth-network"]
-default-members = [".", "crates/dauth-protocol", "crates/dauth-network"]
+members = ["crates/dauth-protocol", "crates/dauth-network", "crates/dauth-authority"]
+default-members = [".", "crates/dauth-protocol", "crates/dauth-network", "crates/dauth-authority"]
 resolver = "2"

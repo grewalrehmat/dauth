@@ -1,4 +1,4 @@
-name: DAuth Milestone 3 Linux validation
+name: DAuth Linux validation
 
 on:
   push:
@@ -41,6 +41,12 @@ jobs:
 
       - name: Workspace tests
         run: cargo test --locked --workspace
+
+      - name: Authority lifecycle tests
+        run: cargo test --locked -p dauth-authority
+
+      - name: Full Linux workspace build
+        run: cargo build --locked --workspace
 
       - name: Clippy
         run: cargo clippy --locked --workspace --all-targets -- -D warnings

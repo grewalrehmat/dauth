@@ -1,8 +1,12 @@
 use ed25519_dalek::{Signature, Signer, SigningKey, VerifyingKey};
 use rand_core::OsRng;
 use std::fmt;
+use std::fs::{File, OpenOptions};
+use std::io::{Read, Write};
+use std::path::Path;
+use zeroize::Zeroize;
 
-use crate::Error;
+use crate::{AuthorityKeyFileError, Error};
 
 /// Host-side Ed25519 keypair. The private key is never serialised.
 pub struct HostKeypair(SigningKey);
@@ -37,6 +41,48 @@ impl AuthorityKeypair {
         Self(SigningKey::generate(&mut OsRng))
     }
 
+    /// Create a new authority key file without replacing an existing file.
+    /// The private key bytes are never returned to the caller.
+    pub fn generate_and_store(path: impl AsRef<Path>) -> Result<Self, AuthorityKeyFileError> {
+        let key = Self::generate();
+        let mut bytes = key.0.to_bytes();
+        let result = write_secret_file(path.as_ref(), &bytes);
+        bytes.zeroize();
+        result.map(|()| key)
+    }
+
+    /// Load an existing authority key. This never creates a replacement key.
+    pub fn load_from_file(path: impl AsRef<Path>) -> Result<Self, AuthorityKeyFileError> {
+        let mut file = open_secret_file(path.as_ref())?;
+        let mut seed = [0u8; 32];
+        if let Err(error) = file.read_exact(&mut seed) {
+            seed.zeroize();
+            return if error.kind() == std::io::ErrorKind::UnexpectedEof {
+                Err(AuthorityKeyFileError::InvalidLength)
+            } else {
+                Err(error.into())
+            };
+        }
+        let mut extra = [0u8; 1];
+        match file.read(&mut extra) {
+            Ok(0) => {}
+            Ok(_) => {
+                seed.zeroize();
+                extra.zeroize();
+                return Err(AuthorityKeyFileError::InvalidLength);
+            }
+            Err(error) => {
+                seed.zeroize();
+                extra.zeroize();
+                return Err(error.into());
+            }
+        }
+        extra.zeroize();
+        let key = SigningKey::from_bytes(&seed);
+        seed.zeroize();
+        Ok(Self(key))
+    }
+
     pub fn public_key_bytes(&self) -> [u8; 32] {
         self.0.verifying_key().to_bytes()
     }
@@ -44,6 +90,57 @@ impl AuthorityKeypair {
     pub(crate) fn sign(&self, message: &[u8]) -> Signature {
         self.0.sign(message)
     }
+}
+
+#[cfg(unix)]
+fn write_secret_file(path: &Path, bytes: &[u8; 32]) -> Result<(), AuthorityKeyFileError> {
+    use std::os::unix::fs::OpenOptionsExt;
+
+    let mut file = OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .mode(0o600)
+        .custom_flags(libc::O_NOFOLLOW)
+        .open(path)?;
+    file.write_all(bytes)?;
+    file.sync_all()?;
+    Ok(())
+}
+
+#[cfg(not(unix))]
+fn write_secret_file(_path: &Path, _bytes: &[u8; 32]) -> Result<(), AuthorityKeyFileError> {
+    Err(std::io::Error::new(
+        std::io::ErrorKind::Unsupported,
+        "secure authority key files require Unix file permissions",
+    )
+    .into())
+}
+
+#[cfg(unix)]
+fn open_secret_file(path: &Path) -> Result<File, AuthorityKeyFileError> {
+    use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
+
+    let file = OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_NOFOLLOW)
+        .open(path)?;
+    let metadata = file.metadata()?;
+    if !metadata.is_file() || metadata.uid() != unsafe { libc::geteuid() } {
+        return Err(AuthorityKeyFileError::UnsafeFile);
+    }
+    if metadata.mode() & 0o077 != 0 {
+        return Err(AuthorityKeyFileError::InsecurePermissions);
+    }
+    Ok(file)
+}
+
+#[cfg(not(unix))]
+fn open_secret_file(_path: &Path) -> Result<File, AuthorityKeyFileError> {
+    Err(std::io::Error::new(
+        std::io::ErrorKind::Unsupported,
+        "secure authority key files require Unix file permissions",
+    )
+    .into())
 }
 
 impl fmt::Debug for AuthorityKeypair {

@@ -1,6 +1,18 @@
 use thiserror::Error;
 
 #[derive(Debug, Error)]
+pub enum AuthorityKeyFileError {
+    #[error("authority key file I/O failed: {0}")]
+    Io(#[from] std::io::Error),
+    #[error("authority key file must be a regular file owned by the service user")]
+    UnsafeFile,
+    #[error("authority key file permissions grant access to group or other users")]
+    InsecurePermissions,
+    #[error("authority key file must contain exactly 32 bytes")]
+    InvalidLength,
+}
+
+#[derive(Debug, Error)]
 pub enum Error {
     #[error("credential length is {actual} bytes; expected exactly {expected}")]
     InvalidLength { actual: usize, expected: usize },

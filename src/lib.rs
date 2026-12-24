@@ -12,6 +12,6 @@ pub use credential::{
     Binding, Credential, CredentialFields, LeaseId, CREDENTIAL_LEN, PROTOCOL_VERSION_V1,
     SIGNATURE_ALGORITHM_ED25519,
 };
-pub use error::Error;
+pub use error::{AuthorityKeyFileError, Error};
 pub use keys::{AuthorityKeypair, HostKeypair, HostPublicKey};
 pub use trust::TrustPolicy;

@@ -60,7 +60,7 @@ VLAN (`0x8100`) and QinQ (`0x88A8`) frames are rejected explicitly.
 
 `ProtectedInterface::activate` is the entry point for protected operation. It
 takes the selected interface down, installs and verifies an nftables `netdev`
-table for that interface, opens a raw socket, then brings the interface up.
+table for that interface, brings the interface up, then opens a raw socket.
 Failure returns an error and never returns a protected handle; activation
 restores the interface's previous up/down state.
 No whole ruleset or neighbor table is flushed. The per-interface nft table
@@ -125,22 +125,116 @@ a second UDP probe. The script asserts the pre-auth packet did not reach C, the
 post-auth packet reached A, and the neighbor row now matches A.
 
 `run_attacks.sh` first runs the requester with no live responder and injects a
-malformed DAuth response. It checks that the response is rejected and neither
-the neighbor row nor nft authorization changes. It then restarts A, completes a
-valid resolution, sends malformed and unrelated-target requests from C, injects
-an ordinary forged ARP reply, and finally simulates a later wrong-MAC neighbor
-row. It asserts that ARP did not replace the authenticated row and the
-wrong-MAC UDP packet did not reach C.
+malformed DAuth response. It checks that the response is rejected, the
+pre-existing poisoned row is not restored, and no nft authorization is created.
+It then restarts A, completes a valid resolution, sends malformed and
+unrelated-target requests from C, injects an ordinary forged ARP reply, and
+finally simulates a later wrong-MAC neighbor row. It asserts that ARP did not
+replace the authenticated row and the wrong-MAC UDP packet did not reach C.
 
 `run_lifecycle.sh` uses a short credential lifetime to verify that nft removes
 the authorization while the neighbor row remains and traffic stops. It runs a
 fresh authentication, tests graceful shutdown (policy retained, link down),
 forced termination (policy retained, authenticated B traffic continues, and a
 forged ARP update is blocked), and a failing `nft` executable (activation fails,
-prior link state is restored, namespace ruleset and neighbors are unchanged).
-Restarting the daemon verifies its owned table and clears only its
-authorization set. `cleanup.sh` removes the isolated namespaces and their
-namespace-local firewall state.
+prior link state is restored, and the namespace ruleset is unchanged). The
+script prints manual recovery guidance to restart the daemon, verify its owned
+table, and clear its authorization set; it does not perform that recovery.
+`cleanup.sh` removes the isolated namespaces and their namespace-local
+firewall state.
+
+## Milestone 4 authority control plane
+
+`dauth-authority` is a library crate for authoritative binding lifecycle state.
+It consumes typed `DhcpEvent` values through the `DhcpEventAdapter` boundary;
+there is no DHCP-server-specific integration. `register_host_key` is a
+separate explicit onboarding operation. DHCP events identify a client but
+cannot register or replace its host public key, and host private keys never
+enter the authority.
+
+### Event ordering and transitions
+
+Every event carries a stable source ID, source epoch, per-IP sequence, stable
+event ID, client ID, lease ID, IP, MAC, and lifecycle kind. Sequence numbers
+are strictly increasing for each `(source ID, epoch, IPv4)` stream; gaps are
+allowed. Exact retries preserve the full event and event ID. The authority
+stores accepted event payloads, so an identical retry is a no-op even after a
+process restart, while reuse of an event ID with different contents is
+rejected. A sequence at or below the persisted per-IP high-water mark is stale.
+
+An adapter restart cannot reset sequence numbers inside the current epoch.
+An operator or other trusted control path must call `authorize_next_epoch`
+with the expected current epoch; only the next integer epoch is accepted. The
+transition is a privileged control-plane action: the embedding service must
+authorize it only after draining or reconciling the prior queue. The library
+rejects every unprocessed event carrying an old epoch after transition, but it
+cannot detect a faulty or compromised adapter that relabels an old queued
+event with the new epoch. Event IDs and their complete payloads are persisted
+for idempotency across retries and restarts. Sequence gaps are accepted;
+sequence rollback is rejected using a durable per-IP high-water mark. The
+library persists and enforces these rules independently of delivery order.
+
+`Ack` creates a new lease incarnation. `Renewal` requires the active lease,
+client, IP and MAC to match and requires a later expiry. `Release` and
+`Expiration` must match the current lease. A delayed release for an older lease
+cannot revoke a newer lease. An early expiration event is rejected. A new
+assignment or changed lease identity increments the per-IP binding generation;
+a renewal keeps that generation and advances the separate state version.
+Every accepted state transition is applied under a SQLite immediate
+transaction, including the binding, versions, credential or revocation, and
+durable outbox entries. An in-process mutex serializes calls through one
+authority instance, while SQLite serializes writers across processes.
+
+### Persistence and expiration
+
+SQLite stores registered host public keys, current per-IP state, per-source
+epoch and per-IP sequence watermarks, exact processed event payloads, durable
+revocation tombstones, and an append-only update outbox. The database and
+authority signing key are separate owner-only files with mode `0600`. The
+signing key is not stored in SQLite or returned through a byte-export API.
+`Authority::initialize` is explicit provisioning; `Authority::open` only loads
+the existing key and checks its public key against the persisted authority
+identity. Missing, malformed, insecure, or mismatched key files fail closed;
+recovery never generates a replacement signing key.
+
+The authority expires bindings independently of DHCP expiration events.
+`open` processes due leases during recovery, and the embedding service must
+schedule `process_expirations` as a periodic timer. The process must continue
+this schedule while running; an expired binding is excluded from all active
+read APIs even if the timer is late. `active_binding`,
+`updates_since`, and `reconcile` enforce expiry before returning state.
+Expiration writes a durable
+revocation tombstone and outbox update. Reconciliation returns only unexpired
+active bindings plus retained tombstones, so missed revocation notifications
+can be recovered.
+
+### Distribution and failure behavior
+
+`updates_since` provides cursor-based durable delivery of issued or renewed
+credentials and revocations. `reconcile` provides a full current snapshot and
+the durable tombstone set. Tombstones are retained indefinitely in this
+prototype; an operator must not prune them until every consumer has completed
+a compatible reconciliation. Consumers compare `(generation, state_version)` for
+credential/current-state updates. Revocations apply to the exact `(IPv4, MAC,
+lease ID, generation)` incarnation and must not revoke a newer generation.
+Consumers persist their outbox cursor after successfully applying each update.
+Delivery is not assumed to be immediate or reliable.
+
+Revocation is not instantaneous. Existing 142-byte credentials remain
+cryptographically valid until their embedded expiry, while M3 enforcement
+expires its local authorization on the corresponding lease timeout. New
+credentials and renewals require an available authority; there is no fallback
+that extends trust when the authority or database is unavailable. Event,
+storage, key, and epoch errors are returned rather than silently accepted.
+
+Current limitations: this is a library, not a running authority daemon; no
+DHCP server adapter, RPC transport, host update agent, or automatic enforcement
+distribution is included. One source is provisioned per authority instance,
+and its epoch transition is an administrative operation that callers must
+protect. Tombstones and outbox entries are retained without compaction, so
+storage grows over time. Timestamps use caller-provided Unix seconds, and
+SQLite integer counters are limited to signed 64-bit values. The service is a
+prototype and has not been prepared for production deployment.
 
 ## Validation status
 
@@ -148,20 +242,22 @@ namespace-local firewall state.
 
 `.github/workflows/dauth-m3-linux.yml` runs on GitHub-hosted Ubuntu 24.04 for
 pushes, pull requests, and manual dispatch. It installs Rust stable with
-rustfmt/Clippy and the `nftables`, `iproute2`, and Python packages; runs the
-portable Rust checks; then executes setup, success, attack, lifecycle, and
+rustfmt/Clippy and the `nftables`, `iproute2`, and Python packages; runs
+formatting, workspace tests, explicit authority lifecycle tests, Clippy, and a
+full workspace build; then executes setup, success, attack, lifecycle, and
 cleanup scripts with elevated privileges inside the disposable runner VM.
 Namespace nftables, links, neighbors, and per-script daemon logs are uploaded
 as `dauth-m3-linux-diagnostics`, including on failure. The workflow runs the
 privileged tests directly; it does not convert unavailable capabilities into a
 skip or a pass.
 
-This workspace is currently under `Desktop/secig` without its own `.git`
-directory; the nearest Git root is the unrelated parent workspace. The workflow
-file has therefore been added locally but has not been pushed or dispatched.
-Once this project is in its intended GitHub repository, the workflow can be
-triggered by push/PR or **Actions → DAuth Milestone 3 Linux validation → Run
-workflow**. If GitHub-hosted Ubuntu reports `Operation not permitted` for
+The latest successful Ubuntu 24.04 run before Milestone 4 changes is
+[51532372658](https://github.com/grewalrehmat/dauth/actions/runs/51532372658).
+It ran the namespace topology, authenticated resolution and poisoned-neighbor
+test, forged traffic and ARP attack suite, expiry and lifecycle suite, and
+uploaded `dauth-m3-linux-diagnostics`. The expanded workflow and Milestone 4
+changes have not been executed on Linux yet. If GitHub-hosted Ubuntu reports
+`Operation not permitted` for
 namespace or nft operations, use a dedicated Linux self-hosted runner with
 root/CAP_NET_ADMIN/CAP_NET_RAW and Linux 5.16+, and change `runs-on` to labels
 owned by that runner. Do not rerun the lab on the host uplink.
