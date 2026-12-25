@@ -2,6 +2,12 @@ use thiserror::Error;
 
 #[derive(Debug, Error)]
 pub enum AuthorityError {
+    #[error("distribution projection is incomplete because legacy provenance is unresolved")]
+    LegacyProvenanceUnresolved,
+    #[error("distribution projection request or configured limit is invalid")]
+    InvalidDistributionRequest,
+    #[error("schema migration failed: {cause}; rollback result: {rollback}")]
+    MigrationFailure { cause: String, rollback: String },
     #[error("authority database error: {0}")]
     Database(#[from] rusqlite::Error),
     #[error("authority storage I/O failed: {0}")]
@@ -20,6 +26,12 @@ pub enum AuthorityError {
     AlreadyInitialized,
     #[error("authority signing key does not match the persisted authority identity")]
     AuthorityIdentityMismatch,
+    #[error("configured authority ID does not match persisted authority ID")]
+    AuthorityIdMismatch,
+    #[error("authority ID metadata is missing, malformed, or duplicated")]
+    InvalidAuthorityIdMetadata,
+    #[error("distribution signing requires an explicitly provisioned authority ID")]
+    AuthorityIdRequired,
     #[error("database has state but no authority identity")]
     OrphanedDatabaseState,
     #[error("event source is not registered")]

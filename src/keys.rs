@@ -1,5 +1,6 @@
 use ed25519_dalek::{Signature, Signer, SigningKey, VerifyingKey};
 use rand_core::OsRng;
+use sha2::{Digest, Sha256};
 use std::fmt;
 use std::fs::{File, OpenOptions};
 use std::io::{Read, Write};
@@ -90,6 +91,73 @@ impl AuthorityKeypair {
     pub(crate) fn sign(&self, message: &[u8]) -> Signature {
         self.0.sign(message)
     }
+
+    /// Sign only a structurally canonical DAuth distribution envelope whose
+    /// Key ID names this key. Arbitrary message bytes are rejected.
+    pub fn sign_distribution_envelope(&self, canonical_envelope: &[u8]) -> Result<[u8; 64], Error> {
+        validate_distribution_envelope(canonical_envelope, &self.public_key_bytes())?;
+        const DOMAIN: &[u8] = b"DAUTH-DISTRIBUTION-V1\0";
+        let capacity = DOMAIN
+            .len()
+            .checked_add(canonical_envelope.len())
+            .ok_or(Error::InvalidDistributionEnvelope)?;
+        let mut message = Vec::new();
+        message
+            .try_reserve(capacity)
+            .map_err(|_| Error::InvalidDistributionEnvelope)?;
+        message.extend_from_slice(DOMAIN);
+        message.extend_from_slice(canonical_envelope);
+        Ok(self.0.sign(&message).to_bytes())
+    }
+}
+
+fn validate_distribution_envelope(bytes: &[u8], public_key: &[u8; 32]) -> Result<(), Error> {
+    const MAGIC: &[u8; 10] = b"DAUTH-DIST";
+    const FIXED_UNSIGNED: usize = 113;
+    const MAX_PAYLOAD: usize = 1024 * 1024;
+    if bytes.len() < FIXED_UNSIGNED || bytes.len() > FIXED_UNSIGNED + MAX_PAYLOAD {
+        return Err(Error::InvalidDistributionEnvelope);
+    }
+    if bytes.get(..10) != Some(MAGIC.as_slice())
+        || bytes.get(10..12) != Some(1u16.to_be_bytes().as_slice())
+        || !matches!(bytes.get(12), Some(1 | 2))
+    {
+        return Err(Error::InvalidDistributionEnvelope);
+    }
+    let expected_key_id: [u8; 32] = Sha256::digest(public_key).into();
+    if bytes.get(45..77) != Some(expected_key_id.as_slice())
+        || bytes
+            .get(77..93)
+            .map_or(true, |source| source.iter().all(|byte| *byte == 0))
+    {
+        return Err(Error::InvalidDistributionEnvelope);
+    }
+    let epoch = bytes
+        .get(93..101)
+        .and_then(|field| <[u8; 8]>::try_from(field).ok())
+        .map(u64::from_be_bytes)
+        .ok_or(Error::InvalidDistributionEnvelope)?;
+    let cursor = bytes
+        .get(101..109)
+        .and_then(|field| <[u8; 8]>::try_from(field).ok())
+        .map(u64::from_be_bytes)
+        .ok_or(Error::InvalidDistributionEnvelope)?;
+    if epoch == 0 || (bytes[12] == 1 && cursor == 0) {
+        return Err(Error::InvalidDistributionEnvelope);
+    }
+    let payload_len = bytes
+        .get(109..113)
+        .and_then(|field| <[u8; 4]>::try_from(field).ok())
+        .map(u32::from_be_bytes)
+        .and_then(|length| usize::try_from(length).ok())
+        .ok_or(Error::InvalidDistributionEnvelope)?;
+    let expected_len = FIXED_UNSIGNED
+        .checked_add(payload_len)
+        .ok_or(Error::InvalidDistributionEnvelope)?;
+    if payload_len > MAX_PAYLOAD || bytes.len() != expected_len {
+        return Err(Error::InvalidDistributionEnvelope);
+    }
+    Ok(())
 }
 
 #[cfg(unix)]

@@ -38,4 +38,6 @@ pub enum Error {
     InvalidAuthorityKey { index: usize },
     #[error("trust policy contains a duplicate authority key at index {index}")]
     DuplicateAuthorityKey { index: usize },
+    #[error("distribution signing input is not a canonical envelope for this key")]
+    InvalidDistributionEnvelope,
 }

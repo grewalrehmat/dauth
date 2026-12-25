@@ -110,6 +110,72 @@ pub struct ReconciliationSnapshot {
     pub revocations: Vec<RevocationTombstone>,
 }
 
+/// Distribution cursor scoped to one caller-provisioned authority/source/epoch
+/// stream. The authority identity is independent of the signing key.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct DistributionCursor {
+    pub authority_id: [u8; 32],
+    pub source: EventSourceId,
+    pub epoch: u64,
+    pub source_cursor: u64,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct DistributionUpdate {
+    pub cursor: DistributionCursor,
+    pub origin: DistributionOrigin,
+    pub event_id: Option<EventId>,
+    pub ipv4: Ipv4Addr,
+    pub generation: u64,
+    pub state_version: u64,
+    pub lease_id: LeaseId,
+    pub kind: UpdateKind,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum DistributionOrigin {
+    ProviderEvent,
+    AuthorityGenerated,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+/// Active projection provenance is limited to the binding's stored source and
+/// epoch. It intentionally does not claim an event ID or source cursor.
+pub struct DistributionActiveBinding {
+    pub source: EventSourceId,
+    pub epoch: u64,
+    pub client_id: ClientId,
+    pub ipv4: Ipv4Addr,
+    pub mac: [u8; 6],
+    pub lease_id: LeaseId,
+    pub generation: u64,
+    pub state_version: u64,
+    pub expires_at: u64,
+    pub credential: Credential,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+/// Revocation provenance is stored on the tombstone and includes its source
+/// cursor, origin and optional provider event ID.
+pub struct DistributionRevocation {
+    pub source: EventSourceId,
+    pub epoch: u64,
+    pub source_cursor: u64,
+    pub origin: DistributionOrigin,
+    pub event_id: Option<EventId>,
+    pub tombstone: RevocationTombstone,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct DistributionReconciliation {
+    pub source: EventSourceId,
+    pub epoch: u64,
+    pub cursor: DistributionCursor,
+    pub generated_at: u64,
+    pub active_bindings: Vec<DistributionActiveBinding>,
+    pub revocations: Vec<DistributionRevocation>,
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ApplyOutcome {
     /// True only when this exact event was already committed earlier.

@@ -139,8 +139,10 @@ name = "dauth-authority"
 version = "0.1.0"
 dependencies = [
  "dauth-credentials",
+ "ed25519-dalek",
  "libc",
  "rusqlite",
+ "sha2",
  "thiserror",
 ]
 
@@ -151,6 +153,7 @@ dependencies = [
  "ed25519-dalek",
  "libc",
  "rand_core",
+ "sha2",
  "thiserror",
  "zeroize",
 ]

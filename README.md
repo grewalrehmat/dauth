@@ -332,3 +332,105 @@ the network integration test checks those cases at the acceptance boundary,
 while Milestone 2 protocol tests cover their protocol behavior. This project is
 a lab prototype, not a production-ready ARP replacement or a guarantee against
 every MITM.
+
+### Phase C1.5 incremental update payload
+
+Distribution signatures use the exact domain prefix `DAUTH-DISTRIBUTION-V1\0`
+followed by the canonical envelope bytes excluding the 64-byte signature.
+The signed bytes cover the magic, protocol version, message type, stable
+caller-provisioned Authority ID, Key ID, source, epoch, cursor, payload length,
+and payload. The Authority ID is persisted independently; the Key ID is
+SHA-256 of the configured Ed25519 public key. Verification uses only locally
+configured authority IDs and public keys.
+
+The distribution envelope's opaque payload can carry a version 1 incremental
+update. The payload uses big-endian integers and the following deterministic
+layout:
+
+| Field | Width | Values |
+| --- | ---: | --- |
+| Payload version | 1 | `1` |
+| Record kind | 1 | issued credential `1`, renewed credential `2`, revocation `3` |
+| Source ID | 16 | Exact source from the outbox projection |
+| Epoch | 8 | Big-endian, nonzero |
+| Source-local cursor | 8 | Big-endian, nonzero |
+| IPv4 | 4 | Network byte order |
+| Binding generation | 8 | Big-endian, nonzero |
+| State version | 8 | Big-endian, nonzero |
+| Origin | 1 | provider event `1`, authority generated `2` |
+| Event ID presence | 1 | `0` absent, `1` followed by 16-byte ID |
+| Lease ID | 16 | Exact lease identity |
+| Record body | variable | Credential body or revocation fields below |
+
+Credential records carry a two-byte big-endian length that must equal 142,
+followed by the unchanged M1 credential bytes. Decoding checks the credential
+with the caller's explicit `TrustPolicy`, including its signature and binding
+fields. Revocation records carry a six-byte MAC, a one-byte reason (`Released`
+`1`, `Expired` `2`, `Reassigned` `3`), and an eight-byte big-endian revocation
+time.
+
+The codec takes the C1.4 `DistributionUpdate` outbox projection, whose source,
+epoch, source-local cursor, origin, and optional event ID are available for
+these incremental records. It preserves those values. It does not take the
+reconciliation `DistributionActiveBinding` projection: that projection has
+only source and epoch, so it has no event ID or source-local cursor to encode.
+Provider-event records require an event ID; authority-generated records
+require it to be absent. Decoding rejects unknown discriminants, noncanonical
+presence flags, invalid lengths, trailing bytes, invalid credential signatures,
+and any source/epoch/cursor disagreement with the signed envelope.
+
+The incremental payload codec does not implement durable snapshots, HTTP/TLS or
+mTLS, consumer enrollment, host challenges, or immediate revocation delivery.
+
+### Phase C1.5 reconciliation page payload
+
+One version 1 reconciliation page is encoded as this fixed header followed by
+the declared active records and then the declared revocation records. All
+integers use big-endian byte order:
+
+| Header field | Width |
+| --- | ---: |
+| Payload version (`1`) | 1 byte |
+| Snapshot ID | 16 bytes, nonzero |
+| Snapshot generation time | 8 bytes, nonzero |
+| Snapshot source-local cursor | 8 bytes; zero is valid for an empty stream |
+| Page index | 4 bytes, zero-based |
+| Page count | 4 bytes, nonzero |
+| Final-page flag | 1 byte (`0` or `1`) |
+| Active record count | 2 bytes |
+| Revocation record count | 2 bytes |
+
+The final-page flag must be set exactly when `page_index == page_count - 1`.
+The combined record count is limited to 1,024. The encoded payload also stays
+within the envelope's 1 MiB payload limit. Empty pages are valid, including a
+single empty page with snapshot cursor zero.
+
+Each active record starts with type `1`, then source ID (16), epoch (`u64`),
+IPv4 (4), client ID (16), MAC (6), generation (`u64`), state version (`u64`),
+lease ID (16), expiry (`u64`), credential length (`u16`, exactly 142), and the
+unchanged credential bytes. Active records have no originating cursor, event
+ID, or origin field because `DistributionActiveBinding` does not provide them.
+Their source and epoch must match the envelope. Credentials are parsed and
+verified against explicit credential trust, and their IP, MAC, generation,
+lease ID, and expiry must match the record.
+
+Each revocation record starts with type `2`, then source ID (16), epoch (`u64`),
+source-local cursor (`u64`), origin (`1` provider event, `2` authority
+generated), event-ID flag (`0` absent, `1` followed by 16 bytes), IPv4 (4), MAC
+(6), generation (`u64`), state version (`u64`), lease ID (16), revoked time
+(`u64`), and reason (`1` released, `2` expired, `3` reassigned). Provider
+events require a nonzero event ID; authority-generated records require no
+event ID. Revocation cursors must not exceed the snapshot cursor.
+
+The envelope supplies the page source and epoch, and the codec checks every
+record against them. Active records are sorted by `(source, epoch, IPv4,
+generation, lease ID)`. Revocations are sorted by `(source, epoch,
+source-local cursor, IPv4, generation, lease ID)`. Encoding sorts input
+collections; decoding requires strictly increasing keys and rejects duplicate
+or conflicting binding identities, including an active and revoked version of
+the same binding incarnation in one page. A valid page does not establish that
+all pages of a snapshot were received or that the snapshot is complete.
+
+This codec does not provide durable snapshot storage, a pagination service,
+HTTP/HTTPS delivery, consumer enrollment, mTLS, host challenges, immediate
+revocation, or automatic key rotation.
