@@ -26,6 +26,13 @@ CREATE TABLE IF NOT EXISTS pending_events (
     sequence INTEGER NOT NULL CHECK(sequence > 0),
     payload BLOB NOT NULL
 );
+CREATE TABLE IF NOT EXISTS provider_events (
+    provider_id BLOB PRIMARY KEY NOT NULL CHECK(length(provider_id) = 16),
+    event_id BLOB UNIQUE NOT NULL CHECK(length(event_id) = 16),
+    ipv4 BLOB NOT NULL CHECK(length(ipv4) = 4),
+    sequence INTEGER NOT NULL CHECK(sequence > 0),
+    payload BLOB NOT NULL
+);
 CREATE INDEX IF NOT EXISTS pending_events_order ON pending_events(id);
 "#;
 const SPOOL_SCHEMA_VERSION: [u8; 2] = 1u16.to_be_bytes();
@@ -34,6 +41,19 @@ const SPOOL_SCHEMA_VERSION: [u8; 2] = 1u16.to_be_bytes();
 /// epoch, sequence and event ID are assigned by the durable spool.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct DhcpEventDraft {
+    pub client_id: ClientId,
+    pub lease_id: LeaseId,
+    pub ipv4: Ipv4Addr,
+    pub mac: [u8; 6],
+    pub kind: DhcpEventKind,
+}
+
+/// Provider facts with stable event identity and authoritative per-IP order.
+/// Source and epoch are deliberately resolved from the opened spool.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ProviderEvent {
+    pub provider_event_id: [u8; 16],
+    pub sequence: u64,
     pub client_id: ClientId,
     pub lease_id: LeaseId,
     pub ipv4: Ipv4Addr,
@@ -62,6 +82,73 @@ impl std::fmt::Debug for EventSpool {
 }
 
 impl EventSpool {
+    /// Maps provider identity and ordering transactionally. Retries return the
+    /// exact original event; sequence gaps are valid, rollback is rejected.
+    pub fn append_provider(&self, input: ProviderEvent) -> Result<DhcpEvent, AdapterError> {
+        if input.provider_event_id == [0; 16]
+            || input.sequence == 0
+            || input.sequence > i64::MAX as u64
+        {
+            return Err(AdapterError::InvalidEvent);
+        }
+        let mut connection = self.lock()?;
+        let tx = connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let existing: Option<Vec<u8>> = tx
+            .query_row(
+                "SELECT payload FROM provider_events WHERE provider_id = ?1",
+                params![input.provider_event_id.as_slice()],
+                |row| row.get(0),
+            )
+            .optional()?;
+        if let Some(payload) = existing {
+            let event = crate::decode_event(&payload)?;
+            if event.sequence == input.sequence
+                && event.ipv4 == input.ipv4
+                && event.client_id == input.client_id
+                && event.lease_id == input.lease_id
+                && event.mac == input.mac
+                && event.kind == input.kind
+            {
+                return Ok(event);
+            }
+            return Err(AdapterError::InvalidEvent);
+        }
+        let previous: Option<i64> = tx
+            .query_row(
+                "SELECT sequence FROM sequence_counters WHERE ipv4 = ?1",
+                params![input.ipv4.octets().as_slice()],
+                |row| row.get(0),
+            )
+            .optional()?;
+        if previous.is_some_and(|value| input.sequence <= value as u64) {
+            return Err(AdapterError::InvalidEvent);
+        }
+        let event = DhcpEvent {
+            source: self.source,
+            epoch: self.epoch,
+            sequence: input.sequence,
+            event_id: EventId(input.provider_event_id),
+            client_id: input.client_id,
+            lease_id: input.lease_id,
+            ipv4: input.ipv4,
+            mac: input.mac,
+            kind: input.kind,
+        };
+        let payload = encode_event(&event)?;
+        tx.execute("INSERT INTO sequence_counters(ipv4, sequence) VALUES(?1, ?2) ON CONFLICT(ipv4) DO UPDATE SET sequence=excluded.sequence", params![input.ipv4.octets().as_slice(), input.sequence as i64])?;
+        tx.execute(
+            "INSERT INTO pending_events(event_id, ipv4, sequence, payload) VALUES(?1, ?2, ?3, ?4)",
+            params![
+                event.event_id.0.as_slice(),
+                input.ipv4.octets().as_slice(),
+                input.sequence as i64,
+                payload
+            ],
+        )?;
+        tx.execute("INSERT INTO provider_events(provider_id,event_id,ipv4,sequence,payload) VALUES(?1,?2,?3,?4,?5)", params![input.provider_event_id.as_slice(), event.event_id.0.as_slice(), input.ipv4.octets().as_slice(), input.sequence as i64, payload])?;
+        tx.commit()?;
+        Ok(event)
+    }
     /// Opens or explicitly initializes a spool. Existing spool metadata wins
     /// for the epoch; a process restart must not reset the sequence space.
     pub fn open(
@@ -318,6 +405,206 @@ mod tests {
             mac: [2, 0, 0, 0, 0, 45],
             kind: DhcpEventKind::Ack { expires_at: 10_000 },
         }
+    }
+
+    fn provider(id: u8, sequence: u64) -> ProviderEvent {
+        let d = draft();
+        ProviderEvent {
+            provider_event_id: [id; 16],
+            sequence,
+            client_id: d.client_id,
+            lease_id: d.lease_id,
+            ipv4: d.ipv4,
+            mac: d.mac,
+            kind: d.kind,
+        }
+    }
+
+    #[test]
+    fn provider_identity_retry_conflict_distinct_ids_and_restart() {
+        let db = TempDb::new();
+        let source = EventSourceId([1; 16]);
+        let spool = EventSpool::open(&db.0, source, 7).unwrap();
+        let first = spool.append_provider(provider(4, 3)).unwrap();
+        assert_eq!(first, spool.append_provider(provider(4, 3)).unwrap());
+        let different = spool.append_provider(provider(5, 4)).unwrap();
+        assert_eq!(first.client_id, different.client_id);
+        assert_ne!(first.event_id, different.event_id);
+        assert!(matches!(
+            spool.append_provider(provider(4, 8)),
+            Err(AdapterError::InvalidEvent)
+        ));
+        drop(spool);
+        let recovered = EventSpool::open(&db.0, source, 1).unwrap();
+        assert_eq!(first, recovered.append_provider(provider(4, 3)).unwrap());
+        assert_eq!(first.source, source);
+        assert_eq!(first.epoch, 7);
+    }
+
+    #[test]
+    fn provider_order_gaps_stale_duplicates_and_ips() {
+        let db = TempDb::new();
+        let spool = EventSpool::open(&db.0, EventSourceId([1; 16]), 2).unwrap();
+        spool.append_provider(provider(1, 2)).unwrap();
+        spool.append_provider(provider(2, 9)).unwrap();
+        assert!(matches!(
+            spool.append_provider(provider(3, 9)),
+            Err(AdapterError::InvalidEvent)
+        ));
+        assert!(matches!(
+            spool.append_provider(provider(4, 1)),
+            Err(AdapterError::InvalidEvent)
+        ));
+        let mut other_ip = provider(5, 1);
+        other_ip.ipv4 = Ipv4Addr::new(192, 0, 2, 46);
+        assert_eq!(spool.append_provider(other_ip).unwrap().sequence, 1);
+    }
+
+    #[test]
+    fn concurrent_provider_submissions_serialize_identity_and_conflicts() {
+        use std::sync::{Arc, Barrier};
+        use std::thread;
+
+        let db = TempDb::new();
+        let source = EventSourceId([7; 16]);
+        let first = Arc::new(EventSpool::open(&db.0, source, 4).unwrap());
+        let second = Arc::new(EventSpool::open(&db.0, source, 4).unwrap());
+        let barrier = Arc::new(Barrier::new(3));
+        let mut threads = Vec::new();
+        for spool in [Arc::clone(&first), Arc::clone(&second)] {
+            let barrier = Arc::clone(&barrier);
+            threads.push(thread::spawn(move || {
+                barrier.wait();
+                spool.append_provider(provider(31, 8)).unwrap()
+            }));
+        }
+        barrier.wait();
+        let a = threads.remove(0).join().unwrap();
+        let b = threads.remove(0).join().unwrap();
+        assert_eq!(a, b);
+        assert_eq!(first.pending_count().unwrap(), 1);
+        {
+            let connection = first.lock().unwrap();
+            let mappings: i64 = connection
+                .query_row("SELECT count(*) FROM provider_events", [], |r| r.get(0))
+                .unwrap();
+            let watermarks: i64 = connection
+                .query_row(
+                    "SELECT count(*) FROM sequence_counters WHERE sequence=8",
+                    [],
+                    |r| r.get(0),
+                )
+                .unwrap();
+            assert_eq!((mappings, watermarks), (1, 1));
+        }
+
+        let barrier = Arc::new(Barrier::new(3));
+        let mut threads = Vec::new();
+        for (spool, expiry) in [(Arc::clone(&first), 90), (Arc::clone(&second), 91)] {
+            let barrier = Arc::clone(&barrier);
+            threads.push(thread::spawn(move || {
+                let mut input = provider(32, 9);
+                input.kind = DhcpEventKind::Ack { expires_at: expiry };
+                barrier.wait();
+                spool.append_provider(input)
+            }));
+        }
+        barrier.wait();
+        let results: Vec<_> = threads.into_iter().map(|t| t.join().unwrap()).collect();
+        assert_eq!(results.iter().filter(|r| r.is_ok()).count(), 1);
+        assert_eq!(
+            results
+                .iter()
+                .filter(|r| matches!(r, Err(AdapterError::InvalidEvent)))
+                .count(),
+            1
+        );
+        assert_eq!(first.pending_count().unwrap(), 2);
+        let durable = first
+            .append_provider({
+                let mut i = provider(32, 9);
+                i.kind = DhcpEventKind::Ack { expires_at: 90 };
+                i
+            })
+            .or_else(|_| {
+                let mut i = provider(32, 9);
+                i.kind = DhcpEventKind::Ack { expires_at: 91 };
+                first.append_provider(i)
+            })
+            .unwrap();
+        assert_eq!(durable.sequence, 9);
+    }
+
+    #[test]
+    fn provider_mapping_rolls_back_on_final_insert_failure_and_retry_succeeds() {
+        let db = TempDb::new();
+        let spool = EventSpool::open(&db.0, EventSourceId([1; 16]), 2).unwrap();
+        {
+            let connection = spool.lock().unwrap();
+            connection.execute_batch("CREATE TRIGGER fail_provider BEFORE INSERT ON provider_events BEGIN SELECT RAISE(ABORT, 'injected'); END;").unwrap();
+        }
+        let event = provider(9, 6);
+        assert!(spool.append_provider(event).is_err());
+        assert_eq!(spool.pending_count().unwrap(), 0);
+        {
+            let connection = spool.lock().unwrap();
+            let count: i64 = connection
+                .query_row("SELECT count(*) FROM sequence_counters", [], |r| r.get(0))
+                .unwrap();
+            assert_eq!(count, 0);
+            connection
+                .execute_batch("DROP TRIGGER fail_provider;")
+                .unwrap();
+        }
+        let committed = spool.append_provider(event).unwrap();
+        assert_eq!(committed.sequence, 6);
+        assert_eq!(spool.next_pending().unwrap(), Some(committed));
+    }
+
+    #[test]
+    fn provider_lifecycle_facts_preserve_all_mapped_fields() {
+        let db = TempDb::new();
+        let source = EventSourceId([8; 16]);
+        let spool = EventSpool::open(&db.0, source, 11).unwrap();
+        let kinds = [
+            DhcpEventKind::Ack { expires_at: 100 },
+            DhcpEventKind::Renewal { expires_at: 200 },
+            DhcpEventKind::Release,
+            DhcpEventKind::Expiration,
+            DhcpEventKind::Ack { expires_at: 300 },
+        ];
+        for (index, kind) in kinds.into_iter().enumerate() {
+            let mut input = provider(index as u8 + 1, index as u64 + 1);
+            input.kind = kind;
+            input.lease_id = LeaseId([index as u8 + 20; 16]);
+            input.ipv4 = Ipv4Addr::new(192, 0, 2, index as u8 + 1);
+            input.mac = [2, 0, 0, 0, 0, index as u8 + 1];
+            let output = spool.append_provider(input).unwrap();
+            assert_eq!(output.source, source);
+            assert_eq!(output.epoch, 11);
+            assert_eq!(output.event_id.0, input.provider_event_id);
+            assert_eq!(output.sequence, input.sequence);
+            assert_eq!(output.lease_id, input.lease_id);
+            assert_eq!(output.ipv4, input.ipv4);
+            assert_eq!(output.mac, input.mac);
+            assert_eq!(output.kind, input.kind);
+        }
+    }
+
+    #[test]
+    fn configured_sources_scope_identical_provider_ids_and_missing_order_fails_closed() {
+        let first_db = TempDb::new();
+        let second_db = TempDb::new();
+        let first = EventSpool::open(&first_db.0, EventSourceId([1; 16]), 3).unwrap();
+        let second = EventSpool::open(&second_db.0, EventSourceId([2; 16]), 3).unwrap();
+        let a = first.append_provider(provider(44, 1)).unwrap();
+        let b = second.append_provider(provider(44, 1)).unwrap();
+        assert_eq!(a.event_id, b.event_id);
+        assert_ne!(a.source, b.source);
+        assert!(matches!(
+            first.append_provider(provider(45, 0)),
+            Err(AdapterError::InvalidEvent)
+        ));
     }
 
     #[test]

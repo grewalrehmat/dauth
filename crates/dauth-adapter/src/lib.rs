@@ -9,7 +9,7 @@ mod wire;
 mod uds;
 
 pub use error::{AdapterError, IngestReply};
-pub use spool::{DhcpEventDraft, EventSpool};
+pub use spool::{DhcpEventDraft, EventSpool, ProviderEvent};
 pub use wire::{decode_event, encode_event, MAX_EVENT_FRAME};
 
 #[cfg(target_os = "linux")]

@@ -236,7 +236,7 @@ storage grows over time. Timestamps use caller-provided Unix seconds, and
 SQLite integer counters are limited to signed 64-bit values. The service is a
 prototype and has not been prepared for production deployment.
 
-## Milestone 5 Phase A: local event ingestion
+## Milestone 5 Phase A and B: local ingestion and provider contract
 
 The `dauth-adapter` crate now provides a durable SQLite event spool and a
 Linux Unix-domain socket ingestion boundary. The spool persists its configured
@@ -254,9 +254,26 @@ duplicate replies acknowledge the spool item. Transient authority storage
 failures ask the adapter to retry. Permanent rejections remain in the spool
 for operator handling and are not acknowledged.
 
-Phase A does not include a DHCP server hook, external event mapping,
-credential-distribution API, host challenge endpoint, or enforcement-consumer
-TLS. These remain later M5 phases. Linux UDS tests are in the Ubuntu 24.04
+Provider integrations submit `ProviderEvent` values with a stable 16-byte
+provider event ID and authoritative per-IP sequence. The spool maps that ID
+directly to the DAuth event ID and persists the mapping and exact payload in
+the same transaction as the per-IP watermark and pending queue row. The
+configured source ID and authorized epoch are taken from spool metadata, never
+from provider payload fields. Sequence gaps are accepted; rollback and reuse
+of an ID with different data are rejected. Exact retries return the original
+event, including after restart. Different provider IDs remain distinct even
+when their DHCP facts are identical.
+
+The authority scopes event identity by `(source, epoch, event ID)`, so separate
+providers must be provisioned with distinct source IDs. Each spool is bound to
+one such source namespace. A provider that cannot supply stable IDs and
+per-IP ordering metadata is unsupported and must fail closed; this adapter
+does not synthesize order from arrival time. The adapter owns provider mapping,
+the spool owns durable retries, and the authority independently enforces
+epoch authorization, idempotency, and stale-event rejection.
+
+No concrete DHCP-server hook, distribution API, host challenge endpoint, or
+enforcement-consumer TLS is included. Linux UDS tests are in the Ubuntu 24.04
 workflow; portable spool/codec and existing workspace tests also run locally.
 
 ## Validation status
